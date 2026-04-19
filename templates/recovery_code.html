@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Save Your Recovery Code{% endblock %}
+{% block body %}
+<div class="auth-wrap">
+  <div class="auth-box" x-data="recoveryPage()">
+    <h1 class="auth-logo">ChatServer</h1>
+    <div class="recovery-banner">
+      <strong>Save this recovery code — it will NOT be shown again.</strong>
+      <p>Use it to reset your password if you ever forget it.</p>
+    </div>
+    <div class="recovery-code-box">
+      <code x-text="code"></code>
+      <button class="btn btn-sm" @click="copy" x-text="copied ? 'Copied!' : 'Copy'"></button>
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" x-model="confirmed">
+      I have saved my recovery code
+    </label>
+    <a href="/login" class="btn btn-primary btn-block" :class="{disabled: !confirmed}" @click.prevent="go">Continue to login</a>
+  </div>
+</div>
+<script>
+function recoveryPage() {
+  return {
+    code: sessionStorage.getItem('recovery_code') || '(already cleared)',
+    copied: false,
+    confirmed: false,
+    copy() {
+      navigator.clipboard.writeText(this.code);
+      this.copied = true;
+      setTimeout(() => this.copied = false, 2000);
+    },
+    go() {
+      if (!this.confirmed) return;
+      sessionStorage.removeItem('recovery_code');
+      window.location = '/login';
+    }
+  };
+}
+</script>
+{% endblock %}

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Register{% endblock %}
+{% block body %}
+<div class="auth-wrap">
+  <div class="auth-box" x-data="registerForm()">
+    <h1 class="auth-logo">ChatServer</h1>
+    <form @submit.prevent="submit">
+      <div class="field">
+        <label>Email</label>
+        <input type="email" x-model="form.email" autocomplete="email" required autofocus>
+      </div>
+      <div class="field">
+        <label>Username</label>
+        <input type="text" x-model="form.username" autocomplete="username" required pattern="[a-zA-Z0-9_]{3,32}">
+        <small>3–32 chars, letters/numbers/underscore</small>
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" x-model="form.password" autocomplete="new-password" required minlength="8">
+      </div>
+      <div class="error" x-show="error" x-text="error"></div>
+      <button type="submit" :disabled="loading" class="btn btn-primary btn-block">
+        <span x-show="!loading">Create account</span>
+        <span x-show="loading">Creating…</span>
+      </button>
+    </form>
+    <div class="auth-links"><a href="/login">Already have an account?</a></div>
+  </div>
+</div>
+<script>
+function registerForm() {
+  return {
+    form: { email: '', username: '', password: '' },
+    error: '', loading: false,
+    async submit() {
+      this.error = ''; this.loading = true;
+      try {
+        const r = await fetch('/api/register', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(this.form),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          const detail = d.detail;
+          this.error = Array.isArray(detail) ? detail.map(e => e.msg).join(', ') : (detail || 'Registration failed');
+          return;
+        }
+        sessionStorage.setItem('recovery_code', d.recovery_code);
+        window.location = '/recovery-code';
+      } catch(e) { this.error = 'Network error'; }
+      finally { this.loading = false; }
+    }
+  };
+}
+</script>
+{% endblock %}

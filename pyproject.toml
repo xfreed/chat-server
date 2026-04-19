@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chat-server"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy[asyncio]>=2.0",
+    "alembic>=1.13",
+    "asyncpg>=0.29",
+    "redis[hiredis]>=5.0",
+    "passlib[argon2]>=1.7.4",
+    "pydantic[email]>=2.5",
+    "pydantic-settings>=2.3",
+    "python-multipart>=0.0.9",
+    "pillow>=10.0",
+    "jinja2>=3.1",
+    "aiofiles>=23.0",
+    "python-jose[cryptography]>=3.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+    "testcontainers[postgres,redis]>=4.7",
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "types-aiofiles",
+    "types-passlib",
+    "httpx-ws>=0.6",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]

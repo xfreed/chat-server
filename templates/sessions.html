@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Sessions{% endblock %}
+{% block body %}
+<div class="auth-wrap" x-data="sessionsPage()">
+  <div class="auth-box wide">
+    <div class="auth-box-header">
+      <h2>Active Sessions</h2>
+      <a href="/" class="btn btn-ghost btn-sm">← Back to chat</a>
+    </div>
+    <p class="text-muted">These are all browsers/devices currently signed in to your account.</p>
+    <template x-for="s in sessions" :key="s.id">
+      <div class="session-row">
+        <div class="session-info">
+          <strong x-text="s.ua || 'Unknown browser'"></strong>
+          <small x-text="'IP: ' + (s.ip || 'unknown')"></small>
+          <small x-text="'Created: ' + fmt(s.created_at)"></small>
+          <small x-text="'Last seen: ' + fmt(s.last_seen_at)"></small>
+        </div>
+        <button class="btn btn-sm btn-danger" @click="revoke(s.id)">Revoke</button>
+      </div>
+    </template>
+    <div x-show="sessions.length===0" class="sidebar-empty">No sessions found.</div>
+    <div class="error" x-show="error" x-text="error"></div>
+  </div>
+</div>
+<script>
+function sessionsPage() {
+  return {
+    sessions: [], error: '',
+    async init() {
+      const r = await fetch('/api/sessions');
+      if (!r.ok) { window.location='/login'; return; }
+      this.sessions = await r.json();
+    },
+    async revoke(id) {
+      const r = await fetch(`/api/sessions/${id}`, {method:'DELETE'});
+      if (r.ok) {
+        this.sessions = this.sessions.filter(s => s.id !== id);
+        // If no sessions left, redirect to login
+        if (this.sessions.length === 0) window.location = '/login';
+      } else {
+        const d = await r.json();
+        this.error = d.detail || 'Failed to revoke';
+      }
+    },
+    fmt(ts) {
+      return new Date(ts).toLocaleString();
+    },
+  };
+}
+</script>
+{% endblock %}

@@ -1,0 +1,970 @@
+{% extends "base.html" %}
+{% block title %}Chat{% endblock %}
+{% block body %}
+<div id="app" x-data="chatApp()" x-init="init()"
+  @keydown.escape.window="onEscape()"
+  @keydown.ctrl.slash.window.prevent="showShortcuts=true"
+  @keydown.ctrl.k.window.prevent="toggleSearch()">
+
+  <!-- ═══════════════════ TOP MENU ═══════════════════ -->
+  <header class="topbar">
+    <span class="topbar-logo">ChatServer</span>
+    <nav class="topbar-nav">
+      <button class="btn btn-ghost" @click="showCatalog = true">Rooms</button>
+      <button class="btn btn-ghost" @click="showFriends = true">Friends</button>
+    </nav>
+    <button class="theme-btn" @click="toggleTheme()" :title="darkMode ? 'Switch to light theme' : 'Switch to dark theme'"
+      x-text="darkMode ? '☀️' : '🌙'"></button>
+    <div class="topbar-right" x-data="{open:false}">
+      <button class="avatar-btn" @click="open=!open">
+        <span class="presence-dot" :class="'dot-online'"></span>
+        <span x-text="me.username || '…'"></span>▾
+      </button>
+      <div class="dropdown" x-show="open" @click.outside="open=false">
+        <a href="/profile" class="dropdown-item">Profile</a>
+        <a href="/sessions" class="dropdown-item">Sessions</a>
+        <button class="dropdown-item text-danger" @click="logout()">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ═══════════════════ MAIN LAYOUT ═══════════════════ -->
+  <div class="layout">
+
+    <!-- ── LEFT SIDEBAR: rooms + DMs ── -->
+    <aside class="sidebar">
+      <!-- Rooms section -->
+      <div class="sidebar-section">
+        <div class="sidebar-header">
+          <span>Rooms</span>
+          <button class="btn btn-xs" @click="showCreateRoom=true" title="New room">+</button>
+        </div>
+        <template x-for="room in rooms" :key="room.id">
+          <button class="sidebar-item" :class="{active: activeChat && activeChat.id===room.id}"
+            @click="openChat('room', room)">
+            <span class="sidebar-item-name" x-text="room.name"></span>
+            <span class="unread-badge" x-show="(unread[room.id]||0)>0" x-text="unread[room.id]||0"></span>
+          </button>
+        </template>
+        <template x-if="rooms.length===0">
+          <div class="sidebar-empty">No rooms yet</div>
+        </template>
+      </div>
+
+      <!-- DMs section -->
+      <div class="sidebar-section">
+        <div class="sidebar-header"><span>Direct Messages</span></div>
+        <template x-for="dm in dms" :key="dm.dm_pair_id">
+          <button class="sidebar-item" :class="{active: activeChat && activeChat.id===dm.dm_pair_id}"
+            @click="openChat('dm', {id: dm.dm_pair_id, name: dm.other_username})">
+            <span class="presence-dot" :class="presenceDot(dm.other_user_id)"></span>
+            <span class="sidebar-item-name" x-text="dm.other_username"></span>
+            <span class="unread-badge" x-show="(unread[dm.dm_pair_id]||0)>0" x-text="unread[dm.dm_pair_id]||0"></span>
+          </button>
+        </template>
+        <template x-if="dms.length===0">
+          <div class="sidebar-empty">No DMs yet</div>
+        </template>
+      </div>
+    </aside>
+
+    <!-- ── CENTER: chat messages ── -->
+    <main class="chat-main">
+      <template x-if="!activeChat">
+        <div class="chat-placeholder">
+          <p>Select a room or DM to start chatting</p>
+        </div>
+      </template>
+
+      <template x-if="activeChat">
+        <div class="chat-area">
+          <!-- Chat header -->
+          <div class="chat-header">
+            <span class="chat-title" x-text="activeChat.name"></span>
+            <div class="chat-header-actions" style="display:flex;gap:6px;align-items:center">
+              <button class="btn btn-ghost btn-sm" @click="toggleSearch()" :class="{active: showSearch}" title="Search messages (Ctrl+K)">🔍</button>
+              <button class="btn btn-ghost btn-sm" x-show="activeChat.kind==='room'" @click="showManageRoom=true">Manage</button>
+            </div>
+          </div>
+          <!-- Search bar -->
+          <div class="search-bar" x-show="showSearch" x-transition>
+            <input id="search-input" class="search-input" type="text" placeholder="Search messages…"
+              x-model="searchQuery" @input.debounce.300ms="performSearch()"
+              @keydown.escape.stop="toggleSearch()">
+            <button class="btn btn-ghost btn-sm" @click="toggleSearch()">✕</button>
+          </div>
+
+          <!-- Search results -->
+          <div class="messages-wrap" x-show="showSearch && searchQuery" id="search-results-wrap">
+            <template x-if="searchLoading">
+              <div class="load-more-wrap"><span class="spinner"></span></div>
+            </template>
+            <template x-if="!searchLoading && searchResults.length === 0">
+              <div class="search-empty">No messages found for "<span x-text="searchQuery"></span>"</div>
+            </template>
+            <template x-for="msg in searchResults" :key="msg.id">
+              <div class="search-result" @click="jumpToMessage(msg)">
+                <div class="search-result-meta">
+                  <span class="search-result-author" x-text="msg.author_username"></span>
+                  <span class="search-result-time" x-text="fmtTime(msg.created_at)"></span>
+                </div>
+                <div class="search-result-body" x-text="msg.body"></div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Messages -->
+          <div class="messages-wrap" id="messages-wrap" x-show="!showSearch || !searchQuery"
+            @scroll="onScroll($event)">
+            <div class="load-more-wrap" x-show="canLoadMore && !loadingMore">
+              <button class="btn btn-ghost btn-sm" @click="loadMore()">Load older messages</button>
+            </div>
+            <div class="load-more-wrap" x-show="loadingMore">
+              <span class="spinner"></span>
+            </div>
+
+            <template x-for="msg in messages" :key="msg.id">
+              <div class="message" :class="{own: msg.author_id===me.id, deleted: msg.is_deleted}"
+                :id="'msg-'+msg.id" @mouseenter="hoverMsg=msg.id" @mouseleave="hoverMsg=null">
+
+                <!-- Reply quote -->
+                <template x-if="msg.reply_to_id && replyMap[msg.reply_to_id]">
+                  <div class="reply-quote" @click="scrollToMsg(msg.reply_to_id)">
+                    <span class="reply-author" x-text="replyMap[msg.reply_to_id].author_username"></span>
+                    <span class="reply-body" x-text="replyMap[msg.reply_to_id].body"></span>
+                  </div>
+                </template>
+
+                <div class="message-row">
+                  <div class="message-meta">
+                    <span class="msg-author" x-text="msg.author_username"></span>
+                    <span class="msg-time" x-text="fmtTime(msg.created_at)"></span>
+                    <span class="msg-edited" x-show="msg.edited_at">(edited)</span>
+                  </div>
+                  <div class="message-body" x-text="msg.body"></div>
+
+                  <!-- Attachments -->
+                  <template x-if="msg.attachments && msg.attachments.length">
+                    <div class="attachments">
+                      <template x-for="att in msg.attachments" :key="att.id">
+                        <div class="attachment">
+                          <template x-if="att.kind==='image'">
+                            <a :href="'/api/files/'+att.id" target="_blank">
+                              <img :src="'/api/files/'+att.id" :alt="att.filename" class="att-image">
+                            </a>
+                          </template>
+                          <template x-if="att.kind==='file'">
+                            <a :href="'/api/files/'+att.id" class="att-file" download>
+                              <span class="att-icon">📎</span>
+                              <span x-text="att.filename"></span>
+                              <small x-text="fmtSize(att.size)"></small>
+                            </a>
+                          </template>
+                          <div class="att-comment" x-show="att.comment" x-text="att.comment"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- Message actions (hover) -->
+                <div class="msg-actions" x-show="hoverMsg===msg.id && !msg.is_deleted">
+                  <button class="msg-action-btn" title="Reply" @click="setReply(msg)">↩</button>
+                  <template x-if="msg.author_id===me.id">
+                    <button class="msg-action-btn" title="Edit" @click="startEdit(msg)">✏️</button>
+                  </template>
+                  <template x-if="msg.author_id===me.id || isAdminInActive">
+                    <button class="msg-action-btn text-danger" title="Delete" @click="deleteMsg(msg.id)">🗑</button>
+                  </template>
+                </div>
+              </div>
+            </template>
+            <div id="messages-bottom"></div>
+          </div>
+
+          <!-- Compose -->
+          <div class="compose-area">
+            <!-- Reply preview -->
+            <div class="reply-preview" x-show="replyTo">
+              <span>Replying to <strong x-text="replyTo && replyTo.author_username"></strong>:</span>
+              <span class="reply-preview-body" x-text="replyTo && replyTo.body"></span>
+              <button class="btn btn-xs" @click="replyTo=null">✕</button>
+            </div>
+            <!-- Edit indicator -->
+            <div class="reply-preview" x-show="editingMsg">
+              <span>Editing message</span>
+              <button class="btn btn-xs" @click="cancelEdit()">✕</button>
+            </div>
+
+            <!-- File preview -->
+            <div class="file-preview" x-show="pendingFile">
+              <span x-text="pendingFile && pendingFile.name"></span>
+              <button class="btn btn-xs" @click="pendingFile=null">✕</button>
+            </div>
+
+            <div class="compose-row">
+              <!-- Attachment button -->
+              <label class="btn btn-ghost btn-sm compose-attach" title="Attach file">
+                📎
+                <input type="file" style="display:none" @change="onFileSelect($event)">
+              </label>
+
+              <!-- Emoji picker toggle -->
+              <div class="emoji-wrap" x-data="{open:false}">
+                <button class="btn btn-ghost btn-sm" @click="open=!open" type="button">😊</button>
+                <div class="emoji-panel" x-show="open" @click.outside="open=false">
+                  <template x-for="em in emojis">
+                    <button class="emoji-btn" @click="insertEmoji(em); open=false" x-text="em"></button>
+                  </template>
+                </div>
+              </div>
+
+              <textarea
+                id="compose-input"
+                class="compose-input"
+                x-model="draft"
+                :placeholder="activeChat ? 'Message #'+activeChat.name : ''"
+                @keydown.enter.exact.prevent="sendMessage()"
+                @keydown.enter.shift.exact="draft += '\n'"
+                rows="1"
+                @input="autoResize($event)"
+              ></textarea>
+              <button class="btn btn-primary btn-sm" @click="sendMessage()" :disabled="!draft.trim() && !pendingFile">Send</button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </main>
+
+    <!-- ── RIGHT PANEL: members ── -->
+    <aside class="members-panel" x-show="activeChat && activeChat.kind==='room'">
+      <div class="sidebar-header">Members <span class="member-count" x-text="members.length ? '('+members.length+')' : ''"></span></div>
+      <template x-for="m in members" :key="m.user_id">
+        <div class="member-row">
+          <span class="presence-dot" :class="presenceDot(m.user_id)"></span>
+          <span class="member-name" x-text="m.username"></span>
+          <span class="member-role" x-show="m.role!=='member'" x-text="m.role"></span>
+        </div>
+      </template>
+    </aside>
+  </div>
+
+  <!-- ═══════════════════ MODALS ═══════════════════ -->
+
+  <!-- Create Room Modal -->
+  <div class="modal-backdrop" x-show="showCreateRoom" @click.self="showCreateRoom=false">
+    <div class="modal" x-data="createRoomForm()" @submit.prevent="submit($data)">
+      <div class="modal-header"><h3>Create Room</h3><button @click="showCreateRoom=false">✕</button></div>
+      <div class="modal-body">
+        <div class="field"><label>Room Name</label><input x-model="name" required autofocus></div>
+        <div class="field"><label>Description</label><input x-model="description"></div>
+        <div class="field">
+          <label>Visibility</label>
+          <select x-model="visibility">
+            <option value="public">Public</option>
+            <option value="private">Private</option>
+          </select>
+        </div>
+        <div class="error" x-show="error" x-text="error"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" @click="showCreateRoom=false">Cancel</button>
+        <button class="btn btn-primary" @click="submit()" :disabled="loading">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manage Room Modal -->
+  <div class="modal-backdrop" x-show="showManageRoom" @click.self="showManageRoom=false">
+    <div class="modal modal-wide" x-data="manageRoomPanel()">
+      <div class="modal-header">
+        <h3 x-text="'Manage: ' + (activeChat && activeChat.name)"></h3>
+        <button @click="showManageRoom=false">✕</button>
+      </div>
+      <div class="modal-tabs">
+        <button class="tab-btn" :class="{active: tab==='members'}" @click="tab='members'">Members</button>
+        <button class="tab-btn" :class="{active: tab==='bans'}" @click="tab='bans'; loadBans()">Bans</button>
+        <button class="tab-btn" :class="{active: tab==='invite'}" @click="tab='invite'">Invite</button>
+        <button class="tab-btn text-danger" :class="{active: tab==='danger'}" @click="tab='danger'">Danger</button>
+      </div>
+      <div class="modal-body">
+        <!-- Members tab -->
+        <div x-show="tab==='members'">
+          <template x-for="m in members" :key="m.user_id">
+            <div class="member-manage-row">
+              <span class="member-name" x-text="m.username"></span>
+              <span class="member-role" x-text="m.role"></span>
+              <div class="member-actions" x-show="m.user_id !== me.id && isAdminInActive">
+                <button class="btn btn-xs" @click="promoteUser(m)"
+                  x-text="m.role==='member' ? 'Make Admin' : 'Demote'"></button>
+                <button class="btn btn-xs btn-danger" @click="banMember(m)">Ban</button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- Bans tab -->
+        <div x-show="tab==='bans'">
+          <template x-for="b in bans" :key="b.user_id">
+            <div class="member-manage-row">
+              <span class="member-name" x-text="b.username"></span>
+              <button class="btn btn-xs" @click="unbanMember(b)" x-show="isAdminInActive">Unban</button>
+            </div>
+          </template>
+          <div x-show="bans.length===0" class="sidebar-empty">No bans</div>
+        </div>
+
+        <!-- Invite tab -->
+        <div x-show="tab==='invite'">
+          <div class="field">
+            <label>Username to invite</label>
+            <input x-model="inviteUsername" @keydown.enter="sendInvite()">
+          </div>
+          <button class="btn btn-primary" @click="sendInvite()">Send Invite</button>
+          <div class="error" x-show="inviteError" x-text="inviteError"></div>
+          <div class="success" x-show="inviteOk">Invite sent!</div>
+        </div>
+
+        <!-- Danger tab -->
+        <div x-show="tab==='danger'">
+          <p class="text-danger">Permanently delete this room and all its messages?</p>
+          <button class="btn btn-danger" @click="deleteRoom()">Delete Room</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rooms Catalog Modal -->
+  <div class="modal-backdrop" x-show="showCatalog" @click.self="showCatalog=false">
+    <div class="modal modal-wide" x-data="catalogPanel()" x-init="load()">
+      <div class="modal-header"><h3>Public Rooms</h3><button @click="showCatalog=false">✕</button></div>
+      <div class="modal-body">
+        <div class="field">
+          <input type="search" x-model="q" @input.debounce.300ms="load()" placeholder="Search rooms…">
+        </div>
+        <template x-for="room in results" :key="room.id">
+          <div class="catalog-row">
+            <div>
+              <strong x-text="room.name"></strong>
+              <small x-text="room.description"></small>
+              <span class="member-count" x-text="room.member_count + ' members'"></span>
+            </div>
+            <button class="btn btn-sm btn-primary" @click="joinRoom(room)">Join</button>
+          </div>
+        </template>
+        <div x-show="results.length===0" class="sidebar-empty">No rooms found</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shortcuts Modal -->
+  <div class="modal-backdrop" x-show="showShortcuts" @click.self="showShortcuts=false">
+    <div class="modal" style="max-width:400px">
+      <div class="modal-header"><h3>Keyboard Shortcuts</h3><button @click="showShortcuts=false">✕</button></div>
+      <div class="modal-body">
+        <div class="shortcut-row"><kbd>Ctrl</kbd>+<kbd>/</kbd><span>Show shortcuts</span></div>
+        <div class="shortcut-row"><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Search messages</span></div>
+        <div class="shortcut-row"><kbd>Escape</kbd><span>Close panel / modal</span></div>
+        <div class="shortcut-row"><kbd>Enter</kbd><span>Send message</span></div>
+        <div class="shortcut-row"><kbd>↑</kbd><span>Edit last message</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Friends Modal -->
+  <div class="modal-backdrop" x-show="showFriends" @click.self="showFriends=false">
+    <div class="modal" x-data="friendsPanel()" x-init="load()">
+      <div class="modal-header"><h3>Friends</h3><button @click="showFriends=false">✕</button></div>
+      <div class="modal-tabs">
+        <button class="tab-btn" :class="{active: tab==='friends'}" @click="tab='friends'">Friends</button>
+        <button class="tab-btn" :class="{active: tab==='pending'}" @click="tab='pending'">Pending</button>
+        <button class="tab-btn" :class="{active: tab==='add'}" @click="tab='add'">Add</button>
+      </div>
+      <div class="modal-body">
+        <!-- Friends list -->
+        <div x-show="tab==='friends'">
+          <template x-for="f in friends" :key="f.other_user_id">
+            <div class="friend-row">
+              <span class="presence-dot" :class="presenceDot(f.other_user_id)"></span>
+              <span x-text="f.other_username"></span>
+              <div class="friend-actions">
+                <button class="btn btn-xs btn-primary" @click="openDm(f)">DM</button>
+                <button class="btn btn-xs btn-danger" @click="removeFriend(f)">Remove</button>
+              </div>
+            </div>
+          </template>
+          <div x-show="friends.length===0" class="sidebar-empty">No friends yet</div>
+        </div>
+
+        <!-- Pending requests -->
+        <div x-show="tab==='pending'">
+          <template x-for="p in pending" :key="p.other_user_id">
+            <div class="friend-row">
+              <span x-text="p.other_username"></span>
+              <span class="badge" x-show="p.requester_id !== me.id">incoming</span>
+              <div class="friend-actions" x-show="p.requester_id !== me.id">
+                <button class="btn btn-xs btn-primary" @click="acceptFriend(p)">Accept</button>
+                <button class="btn btn-xs" @click="rejectFriend(p)">Decline</button>
+              </div>
+              <span x-show="p.requester_id === me.id" class="text-muted">Sent</span>
+            </div>
+          </template>
+          <div x-show="pending.length===0" class="sidebar-empty">No pending requests</div>
+        </div>
+
+        <!-- Add friend -->
+        <div x-show="tab==='add'">
+          <div class="field">
+            <label>Username</label>
+            <input x-model="addUsername" @keydown.enter="sendRequest()">
+          </div>
+          <div class="field">
+            <label>Message (optional)</label>
+            <input x-model="addMessage">
+          </div>
+          <button class="btn btn-primary" @click="sendRequest()">Send Request</button>
+          <div class="error" x-show="addError" x-text="addError"></div>
+          <div class="success" x-show="addOk">Request sent!</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- #app -->
+
+<script>
+// ─── Shared helpers ───────────────────────────────────────────────────────────
+async function api(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const r = await fetch(url, opts);
+  if (r.status === 401) { window.location = '/login'; throw new Error('Unauth'); }
+  return r;
+}
+
+// ─── Main chat app ─────────────────────────────────────────────────────────
+function chatApp() {
+  return {
+    // State
+    me: {},
+    rooms: [],
+    dms: [],
+    activeChat: null,   // {kind, id, name}
+    messages: [],
+    members: [],
+    replyMap: {},       // id -> message (for reply quoting)
+    unread: {},
+    presence: {},       // user_id -> 'online'|'afk'|'offline'
+    draft: '',
+    replyTo: null,
+    editingMsg: null,
+    hoverMsg: null,
+    pendingFile: null,
+    canLoadMore: false,
+    loadingMore: false,
+    atBottom: true,
+
+    // Modal visibility
+    showCreateRoom: false,
+    showManageRoom: false,
+    showCatalog: false,
+    showFriends: false,
+    showShortcuts: false,
+
+    // Search
+    showSearch: false,
+    searchQuery: '',
+    searchResults: [],
+    searchLoading: false,
+
+    // Theme
+    darkMode: true,
+
+    bans: [],
+    ws: null,
+    subscribedChat: null,
+
+    emojis: ['😀','😂','😍','🤔','👍','👎','❤️','🔥','🎉','😭','🙏','💯','😎','🤣','😊','🥰','😅','😱','🤩','😤'],
+
+    async init() {
+      // Apply saved theme
+      const saved = localStorage.getItem('theme');
+      this.darkMode = saved !== 'light';
+      document.documentElement.setAttribute('data-theme', this.darkMode ? 'dark' : 'light');
+
+      // Load current user
+      const r = await api('GET', '/api/me');
+      if (!r.ok) { window.location='/login'; return; }
+      this.me = await r.json();
+
+      await Promise.all([this.loadRooms(), this.loadDms()]);
+      this.connectWS();
+      this.startHeartbeat();
+    },
+
+    async loadRooms() {
+      const r = await api('GET', '/api/rooms/mine');
+      if (r.ok) this.rooms = await r.json();
+    },
+
+    async loadDms() {
+      const r = await api('GET', '/api/dms');
+      if (r.ok) this.dms = await r.json();
+    },
+
+    async openChat(kind, item) {
+      this.activeChat = { kind, id: item.id, name: item.name };
+      this.messages = [];
+      this.replyMap = {};
+      this.canLoadMore = false;
+      this.replyTo = null;
+      this.editingMsg = null;
+      this.members = [];
+
+      // Subscribe WS
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (this.subscribedChat) {
+          this.ws.send(JSON.stringify({type:'unsubscribe', kind: this.subscribedChat.kind, id: this.subscribedChat.id}));
+        }
+        this.ws.send(JSON.stringify({type:'subscribe', kind, id: item.id}));
+        this.subscribedChat = {kind, id: item.id};
+      }
+
+      await this.fetchMessages();
+      if (kind === 'room') await this.loadMembers();
+      this.clearUnread(item.id);
+      this.$nextTick(() => this.scrollBottom());
+    },
+
+    async fetchMessages(before=null) {
+      if (!this.activeChat) return;
+      const {kind, id} = this.activeChat;
+      let url = `/api/chats/${kind}/${id}/messages?limit=50`;
+      if (before) url += `&before=${before}`;
+      const r = await api('GET', url);
+      if (!r.ok) return;
+      const msgs = await r.json();
+      if (before) {
+        this.messages = [...msgs, ...this.messages];
+      } else {
+        this.messages = msgs.reverse();
+      }
+      this.canLoadMore = msgs.length === 50;
+      // Build reply map
+      for (const m of msgs) this.replyMap[m.id] = m;
+    },
+
+    async loadMore() {
+      if (!this.messages.length || this.loadingMore) return;
+      const wrap = document.getElementById('messages-wrap');
+      const prevH = wrap.scrollHeight;
+      this.loadingMore = true;
+      await this.fetchMessages(this.messages[0].id);
+      this.loadingMore = false;
+      this.$nextTick(() => {
+        wrap.scrollTop = wrap.scrollHeight - prevH;
+      });
+    },
+
+    async loadMembers() {
+      if (!this.activeChat || this.activeChat.kind!=='room') return;
+      const r = await api('GET', `/api/rooms/${this.activeChat.id}/members`);
+      if (r.ok) this.members = await r.json();
+    },
+
+    async sendMessage() {
+      if (!this.activeChat) return;
+      const body = this.draft.trim();
+      if (!body && !this.pendingFile) return;
+
+      let attachmentIds = [];
+      if (this.pendingFile) {
+        const fd = new FormData();
+        fd.append('file', this.pendingFile);
+        const r = await fetch('/api/uploads', {method:'POST', body: fd});
+        if (r.ok) { const d = await r.json(); attachmentIds = [d.id]; }
+        this.pendingFile = null;
+      }
+
+      if (this.editingMsg) {
+        await api('PATCH', `/api/messages/${this.editingMsg.id}`, {body});
+        this.editingMsg = null;
+        this.draft = '';
+        return;
+      }
+
+      const payload = { body, reply_to_id: this.replyTo?.id || null, attachment_ids: attachmentIds };
+      const {kind, id} = this.activeChat;
+      const r = await api('POST', `/api/chats/${kind}/${id}/messages`, payload);
+      if (r.ok) {
+        const msg = await r.json();
+        this.replyMap[msg.id] = msg;
+        // Push immediately so the message appears without waiting for WS echo
+        if (!this.messages.find(m => m.id === msg.id)) {
+          this.messages.push(msg);
+        }
+        this.draft = '';
+        this.replyTo = null;
+        this.$nextTick(() => this.scrollBottom());
+      }
+    },
+
+    async deleteMsg(id) {
+      if (!confirm('Delete this message?')) return;
+      await api('DELETE', `/api/messages/${id}`);
+    },
+
+    startEdit(msg) {
+      this.editingMsg = msg;
+      this.draft = msg.body;
+      this.$nextTick(() => document.getElementById('compose-input')?.focus());
+    },
+
+    cancelEdit() {
+      this.editingMsg = null;
+      this.draft = '';
+    },
+
+    setReply(msg) {
+      this.replyTo = msg;
+      this.$nextTick(() => document.getElementById('compose-input')?.focus());
+    },
+
+    async clearUnread(chatId) {
+      if (!this.activeChat) return;
+      const {kind} = this.activeChat;
+      await api('POST', `/api/chats/${kind}/${chatId}/read`);
+      this.unread[chatId] = 0;
+    },
+
+    onFileSelect(e) {
+      this.pendingFile = e.target.files[0] || null;
+      e.target.value = '';
+    },
+
+    insertEmoji(em) {
+      this.draft += em;
+      document.getElementById('compose-input')?.focus();
+    },
+
+    autoResize(e) {
+      e.target.style.height = 'auto';
+      e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
+    },
+
+    onScroll(e) {
+      const el = e.target;
+      this.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    },
+
+    scrollBottom() {
+      const el = document.getElementById('messages-bottom');
+      el?.scrollIntoView({behavior:'smooth'});
+    },
+
+    scrollToMsg(id) {
+      document.getElementById('msg-'+id)?.scrollIntoView({behavior:'smooth', block:'center'});
+    },
+
+    get isAdminInActive() {
+      if (!this.activeChat || this.activeChat.kind !== 'room') return false;
+      const m = this.members.find(x => x.user_id === this.me.id);
+      return m && (m.role === 'admin' || m.role === 'owner');
+    },
+
+    // ── WebSocket ──────────────────────────────────────────────────────
+    connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      this.ws = new WebSocket(`${proto}://${location.host}/ws`);
+      this.ws.onopen = () => {
+        if (this.subscribedChat) {
+          this.ws.send(JSON.stringify({type:'subscribe', ...this.subscribedChat}));
+        }
+        // Sync on reconnect
+        if (this.activeChat && this.messages.length) {
+          const lastSeq = this.messages[this.messages.length-1].seq;
+          this.ws.send(JSON.stringify({type:'sync', kind: this.activeChat.kind, id: this.activeChat.id, last_seq: lastSeq}));
+        }
+      };
+      this.ws.onmessage = (e) => this.handleWS(JSON.parse(e.data));
+      this.ws.onclose = () => setTimeout(() => this.connectWS(), 3000);
+    },
+
+    handleWS(msg) {
+      const t = msg.type;
+      if (t === 'message') {
+        const m = msg.data;
+        this.replyMap[m.id] = m;
+        // Only display if active chat matches
+        const chatId = m.room_id || m.dm_pair_id;
+        if (this.activeChat && chatId === this.activeChat.id) {
+          this.messages.push(m);
+          if (this.atBottom) this.$nextTick(() => this.scrollBottom());
+          this.clearUnread(chatId);
+        } else {
+          this.unread[chatId] = (this.unread[chatId] || 0) + 1;
+        }
+      } else if (t === 'message_edited') {
+        const idx = this.messages.findIndex(m => m.id === msg.data.id);
+        if (idx >= 0) this.messages[idx] = {...this.messages[idx], ...msg.data};
+        this.replyMap[msg.data.id] = msg.data;
+      } else if (t === 'message_deleted') {
+        this.messages = this.messages.filter(m => m.id !== msg.data.id);
+      } else if (t === 'presence') {
+        this.presence[msg.user_id] = msg.status;
+      } else if (t === 'sync') {
+        for (const m of msg.messages || []) {
+          if (!this.messages.find(x => x.id === m.id)) {
+            this.messages.push(m);
+            this.replyMap[m.id] = m;
+          }
+        }
+        this.messages.sort((a,b) => a.seq - b.seq);
+      } else if (t === 'sync_overflow') {
+        // Too many missed — reload messages
+        this.fetchMessages();
+      } else if (t === 'room_event') {
+        if (msg.event === 'member_joined' || msg.event === 'member_left') this.loadMembers();
+      }
+    },
+
+    startHeartbeat() {
+      // Tab heartbeat every 30s
+      setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({type:'tab_heartbeat'}));
+        }
+      }, 30000);
+      // Activity tracking (cursor moves / keydown)
+      let lastActive = 0;
+      const sendActive = () => {
+        const now = Date.now();
+        if (now - lastActive < 5000) return; // debounce 5s
+        lastActive = now;
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({type:'tab_active'}));
+        }
+      };
+      document.addEventListener('mousemove', sendActive, {passive:true});
+      document.addEventListener('keydown', sendActive, {passive:true});
+    },
+
+    presenceDot(userId) {
+      const s = this.presence[userId];
+      if (s === 'online') return 'dot-online';
+      if (s === 'afk') return 'dot-afk';
+      return 'dot-offline';
+    },
+
+    fmtTime(ts) {
+      const d = new Date(ts);
+      const now = new Date();
+      if (d.toDateString() === now.toDateString()) {
+        return d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+      }
+      return d.toLocaleDateString([], {month:'short', day:'numeric'}) + ' ' +
+             d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+    },
+
+    fmtSize(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024*1024) return (bytes/1024).toFixed(1) + ' KB';
+      return (bytes/1024/1024).toFixed(1) + ' MB';
+    },
+
+    async logout() {
+      await api('POST', '/api/logout');
+      window.location = '/login';
+    },
+
+    toggleTheme() {
+      this.darkMode = !this.darkMode;
+      const theme = this.darkMode ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', theme);
+      localStorage.setItem('theme', theme);
+    },
+
+    toggleSearch() {
+      this.showSearch = !this.showSearch;
+      if (this.showSearch) {
+        this.searchQuery = '';
+        this.searchResults = [];
+        this.$nextTick(() => document.getElementById('search-input')?.focus());
+      }
+    },
+
+    async performSearch() {
+      if (!this.searchQuery.trim() || !this.activeChat) return;
+      this.searchLoading = true;
+      const {kind, id} = this.activeChat;
+      const r = await api('GET', `/api/chats/${kind}/${id}/messages/search?q=${encodeURIComponent(this.searchQuery)}&limit=30`);
+      if (r.ok) this.searchResults = await r.json();
+      this.searchLoading = false;
+    },
+
+    jumpToMessage(msg) {
+      this.showSearch = false;
+      this.searchQuery = '';
+      this.$nextTick(() => {
+        const el = document.getElementById('msg-' + msg.id);
+        if (el) { el.scrollIntoView({behavior:'smooth', block:'center'}); el.style.background='var(--accent-h)'; setTimeout(()=>el.style.background='',1200); }
+      });
+    },
+
+    onEscape() {
+      if (this.showShortcuts) { this.showShortcuts = false; return; }
+      if (this.showSearch) { this.toggleSearch(); return; }
+      if (this.editingMsg) { this.cancelEdit(); return; }
+      if (this.replyTo) { this.replyTo = null; return; }
+      this.closeAllModals();
+    },
+
+    closeAllModals() {
+      this.showCreateRoom = false;
+      this.showManageRoom = false;
+      this.showCatalog = false;
+      this.showFriends = false;
+      this.showShortcuts = false;
+    },
+  };
+}
+
+// ─── Alpine v3 helper ──────────────────────────────────────────────────────
+function getChatApp() { return Alpine.$data(document.getElementById('app')); }
+
+// ─── Create Room Form ──────────────────────────────────────────────────────
+function createRoomForm() {
+  return {
+    name: '', description: '', visibility: 'public',
+    error: '', loading: false,
+    async submit() {
+      this.error = ''; this.loading = true;
+      try {
+        const r = await api('POST', '/api/rooms', {
+          name: this.name, description: this.description, visibility: this.visibility
+        });
+        const d = await r.json();
+        if (!r.ok) { this.error = d.detail || 'Failed'; return; }
+        const chatApp = getChatApp();
+        await chatApp.loadRooms();
+        chatApp.showCreateRoom = false;
+        chatApp.openChat('room', d);
+      } catch(e) { this.error = String(e); }
+      finally { this.loading = false; }
+    }
+  };
+}
+
+// ─── Manage Room Panel ─────────────────────────────────────────────────────
+function manageRoomPanel() {
+  return {
+    tab: 'members',
+    bans: [],
+    inviteUsername: '', inviteError: '', inviteOk: false,
+    get members() { return getChatApp().members; },
+    get me() { return getChatApp().me; },
+    get activeChat() { return getChatApp().activeChat; },
+    get isAdminInActive() { return getChatApp().isAdminInActive; },
+    async loadBans() {
+      if (!this.activeChat) return;
+      const r = await api('GET', `/api/rooms/${this.activeChat.id}/bans`);
+      if (r.ok) this.bans = await r.json();
+    },
+    async promoteUser(m) {
+      const newRole = m.role === 'member' ? 'admin' : 'member';
+      await api('POST', `/api/rooms/${this.activeChat.id}/admin/members/${m.user_id}/role`, {role: newRole});
+      getChatApp().loadMembers();
+    },
+    async banMember(m) {
+      if (!confirm(`Ban ${m.username}?`)) return;
+      await api('POST', `/api/rooms/${this.activeChat.id}/admin/members/${m.user_id}/ban`);
+      getChatApp().loadMembers();
+    },
+    async unbanMember(b) {
+      await api('DELETE', `/api/rooms/${this.activeChat.id}/admin/bans/${b.user_id}`);
+      await this.loadBans();
+    },
+    async sendInvite() {
+      this.inviteError = ''; this.inviteOk = false;
+      const r = await api('POST', `/api/rooms/${this.activeChat.id}/invite`, {username: this.inviteUsername});
+      if (r.ok) { this.inviteOk = true; this.inviteUsername = ''; }
+      else { const d = await r.json(); this.inviteError = d.detail || 'Failed'; }
+    },
+    async deleteRoom() {
+      if (!confirm('Delete this room permanently?')) return;
+      const chatApp = getChatApp();
+      await api('DELETE', `/api/rooms/${this.activeChat.id}`);
+      chatApp.showManageRoom = false;
+      chatApp.activeChat = null;
+      await chatApp.loadRooms();
+    },
+  };
+}
+
+// ─── Catalog Panel ─────────────────────────────────────────────────────────
+function catalogPanel() {
+  return {
+    q: '', results: [],
+    async load() {
+      const r = await api('GET', `/api/rooms/public?q=${encodeURIComponent(this.q)}`);
+      if (r.ok) this.results = await r.json();
+    },
+    async joinRoom(room) {
+      const r = await api('POST', `/api/rooms/${room.id}/join`);
+      if (r.ok || r.status === 409) {
+        const chatApp = getChatApp();
+        await chatApp.loadRooms();
+        chatApp.showCatalog = false;
+        chatApp.openChat('room', room);
+      }
+    },
+  };
+}
+
+// ─── Friends Panel ─────────────────────────────────────────────────────────
+function friendsPanel() {
+  return {
+    tab: 'friends',
+    friends: [], pending: [],
+    addUsername: '', addMessage: '', addError: '', addOk: false,
+    get me() { return getChatApp().me; },
+    async load() {
+      const [fr, pe] = await Promise.all([
+        api('GET', '/api/friends'),
+        api('GET', '/api/friends/pending'),
+      ]);
+      if (fr.ok) this.friends = await fr.json();
+      if (pe.ok) this.pending = await pe.json();
+    },
+    async openDm(f) {
+      const chatApp = getChatApp();
+      const r = await api('POST', `/api/dm/${f.other_user_id}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      await chatApp.loadDms();
+      chatApp.showFriends = false;
+      chatApp.openChat('dm', {id: d.dm_pair_id, name: f.other_username});
+    },
+    async removeFriend(f) {
+      if (!confirm(`Remove ${f.other_username} as friend?`)) return;
+      await api('DELETE', `/api/friends/${f.other_user_id}`);
+      await this.load();
+    },
+    async acceptFriend(p) {
+      await api('POST', `/api/friends/${p.requester_id}/accept`);
+      await this.load();
+    },
+    async rejectFriend(p) {
+      await api('POST', `/api/friends/${p.requester_id}/reject`);
+      await this.load();
+    },
+    async sendRequest() {
+      this.addError = ''; this.addOk = false;
+      const r = await api('POST', '/api/friends/request', {target_username: this.addUsername, message: this.addMessage});
+      if (r.ok) { this.addOk = true; this.addUsername = ''; this.addMessage = ''; }
+      else { const d = await r.json(); this.addError = d.detail || 'Failed'; }
+    },
+  };
+}
+</script>
+{% endblock %}

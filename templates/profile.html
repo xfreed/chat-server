@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Profile{% endblock %}
+{% block body %}
+<div class="auth-wrap" x-data="profilePage()">
+  <div class="auth-box wide">
+    <div class="auth-box-header">
+      <h2>Profile</h2>
+      <a href="/" class="btn btn-ghost btn-sm">← Back to chat</a>
+    </div>
+
+    <div class="field">
+      <label>Username</label>
+      <input type="text" :value="me.username" disabled>
+      <small>Username cannot be changed.</small>
+    </div>
+    <div class="field">
+      <label>Email</label>
+      <input type="text" :value="me.email" disabled>
+    </div>
+
+    <hr>
+    <h3>Change Password</h3>
+    <form @submit.prevent="changePassword()">
+      <div class="field">
+        <label>Current Password</label>
+        <input type="password" x-model="pw.old_password" required>
+      </div>
+      <div class="field">
+        <label>New Password</label>
+        <input type="password" x-model="pw.new_password" required minlength="8">
+      </div>
+      <div class="error" x-show="pwError" x-text="pwError"></div>
+      <div class="success" x-show="pwOk">Password changed!</div>
+      <button class="btn btn-primary" type="submit" :disabled="pwLoading">Change Password</button>
+    </form>
+
+    <hr>
+    <h3 class="text-danger">Delete Account</h3>
+    <p>This permanently deletes your account and all rooms you own.</p>
+    <form @submit.prevent="deleteAccount()">
+      <div class="field">
+        <label>Confirm Password</label>
+        <input type="password" x-model="delPassword" required>
+      </div>
+      <div class="error" x-show="delError" x-text="delError"></div>
+      <button class="btn btn-danger" type="submit" :disabled="delLoading">Delete Account</button>
+    </form>
+  </div>
+</div>
+<script>
+function profilePage() {
+  return {
+    me: {},
+    pw: { old_password: '', new_password: '' },
+    pwError: '', pwOk: false, pwLoading: false,
+    delPassword: '', delError: '', delLoading: false,
+    async init() {
+      const r = await fetch('/api/me');
+      if (!r.ok) { window.location='/login'; return; }
+      this.me = await r.json();
+    },
+    async changePassword() {
+      this.pwError = ''; this.pwOk = false; this.pwLoading = true;
+      const r = await fetch('/api/password/change', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(this.pw),
+      });
+      this.pwLoading = false;
+      if (r.ok) { this.pwOk = true; this.pw = {old_password:'',new_password:''}; }
+      else { const d = await r.json(); this.pwError = d.detail || 'Failed'; }
+    },
+    async deleteAccount() {
+      if (!confirm('Really delete your account? This cannot be undone.')) return;
+      this.delError = ''; this.delLoading = true;
+      const r = await fetch('/api/account', {
+        method: 'DELETE',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({password: this.delPassword}),
+      });
+      this.delLoading = false;
+      if (r.ok) { window.location = '/login'; }
+      else { const d = await r.json(); this.delError = d.detail || 'Failed'; }
+    },
+  };
+}
+</script>
+{% endblock %}
